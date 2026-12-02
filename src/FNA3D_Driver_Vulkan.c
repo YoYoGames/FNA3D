@@ -2185,7 +2185,8 @@ static uint8_t VULKAN_INTERNAL_IsDeviceSuitable(
 	VulkanExtensions *physicalDeviceExtensions,
 	VkSurfaceKHR surface,
 	uint32_t *queueFamilyIndex,
-	uint8_t *deviceRank
+	uint8_t *deviceRank,
+	const uint8_t *devicePriority
 ) {
 	uint32_t queueFamilyCount, queueFamilyRank, queueFamilyBest;
 	SwapChainSupportDetails swapchainSupportDetails;
@@ -2194,9 +2195,6 @@ static uint8_t VULKAN_INTERNAL_IsDeviceSuitable(
 	uint8_t querySuccess;
 	VkPhysicalDeviceProperties deviceProperties;
 	uint32_t i;
-	const uint8_t *devicePriority = SDL_GetHintBoolean("FNA3D_PREFER_LOW_POWER", SDL_FALSE) ?
-		DEVICE_PRIORITY_LOW_POWER :
-		DEVICE_PRIORITY;
 
 	/* Get the device rank before doing any checks, in case one fails.
 	 * Note: If no dedicated device exists, one that supports our features
@@ -2557,17 +2555,66 @@ create_instance_fail:
 	return 0;
 }
 
+/* The best suitable device under one ranking, or -1 if there is none */
+static uint32_t VULKAN_INTERNAL_SelectPhysicalDevice(
+	VulkanRenderer *renderer,
+	VkPhysicalDevice *physicalDevices,
+	VulkanExtensions *physicalDeviceExtensions,
+	uint32_t physicalDeviceCount,
+	VkSurfaceKHR surface,
+	const uint8_t *devicePriority,
+	uint32_t *suitableQueueFamilyIndex
+) {
+	uint32_t i, queueFamilyIndex, suitableIndex = -1;
+	uint8_t deviceRank, highestRank = 0;
+
+	for (i = 0; i < physicalDeviceCount; i += 1)
+	{
+		deviceRank = highestRank;
+		if (VULKAN_INTERNAL_IsDeviceSuitable(
+			renderer,
+			physicalDevices[i],
+			&physicalDeviceExtensions[i],
+			surface,
+			&queueFamilyIndex,
+			&deviceRank,
+			devicePriority
+		)) {
+			/* Use this for rendering.
+			 * Note that this may override a previous device that
+			 * supports rendering, but shares the same device rank.
+			 */
+			suitableIndex = i;
+			*suitableQueueFamilyIndex = queueFamilyIndex;
+			highestRank = deviceRank;
+		}
+		else if (deviceRank > highestRank)
+		{
+			/* In this case, we found a... "realer?" GPU,
+			 * but it doesn't actually support our Vulkan.
+			 * We should disqualify all devices below as a
+			 * result, because if we don't we end up
+			 * ignoring real hardware and risk using
+			 * something like LLVMpipe instead!
+			 * -flibit
+			 */
+			suitableIndex = -1;
+			highestRank = deviceRank;
+		}
+	}
+	return suitableIndex;
+}
+
 static uint8_t VULKAN_INTERNAL_DeterminePhysicalDevice(VulkanRenderer *renderer, VkSurfaceKHR surface)
 {
 	VkResult vulkanResult;
 	VkPhysicalDevice *physicalDevices;
 	VulkanExtensions *physicalDeviceExtensions;
 	uint32_t physicalDeviceCount, i, suitableIndex;
-	uint32_t queueFamilyIndex, suitableQueueFamilyIndex;
+	uint32_t suitableQueueFamilyIndex;
 	VkDeviceSize deviceLocalHeapSize;
 	const char *deviceLocalHeapUsageFactorStr;
 	float deviceLocalHeapUsageFactor = 1.0f;
-	uint8_t deviceRank, highestRank;
 
 	vulkanResult = renderer->vkEnumeratePhysicalDevices(
 		renderer->instance,
@@ -2613,41 +2660,40 @@ static uint8_t VULKAN_INTERNAL_DeterminePhysicalDevice(VulkanRenderer *renderer,
 		return 0;
 	}
 
-	/* Any suitable device will do, but we'd like the best */
+	/* Any suitable device will do, but we'd like the best. With
+	 * FNA3D_PREFER_LOW_POWER the integrated GPU ranks first; if that finds
+	 * nothing usable (the integrated GPU fails a check, which also rules
+	 * out every device ranked below it), fall back to the usual ranking
+	 * rather than losing Vulkan altogether.
+	 */
 	suitableIndex = -1;
-	highestRank = 0;
-	for (i = 0; i < physicalDeviceCount; i += 1)
+	if (SDL_GetHintBoolean("FNA3D_PREFER_LOW_POWER", SDL_FALSE))
 	{
-		deviceRank = highestRank;
-		if (VULKAN_INTERNAL_IsDeviceSuitable(
+		suitableIndex = VULKAN_INTERNAL_SelectPhysicalDevice(
 			renderer,
-			physicalDevices[i],
-			&physicalDeviceExtensions[i],
+			physicalDevices,
+			physicalDeviceExtensions,
+			physicalDeviceCount,
 			surface,
-			&queueFamilyIndex,
-			&deviceRank
-		)) {
-			/* Use this for rendering.
-			 * Note that this may override a previous device that
-			 * supports rendering, but shares the same device rank.
-			 */
-			suitableIndex = i;
-			suitableQueueFamilyIndex = queueFamilyIndex;
-			highestRank = deviceRank;
-		}
-		else if (deviceRank > highestRank)
+			DEVICE_PRIORITY_LOW_POWER,
+			&suitableQueueFamilyIndex
+		);
+		if (suitableIndex == -1)
 		{
-			/* In this case, we found a... "realer?" GPU,
-			 * but it doesn't actually support our Vulkan.
-			 * We should disqualify all devices below as a
-			 * result, because if we don't we end up
-			 * ignoring real hardware and risk using
-			 * something like LLVMpipe instead!
-			 * -flibit
-			 */
-			suitableIndex = -1;
-			highestRank = deviceRank;
+			FNA3D_LogWarn("FNA3D_PREFER_LOW_POWER: no suitable low-power device, using the usual device ranking");
 		}
+	}
+	if (suitableIndex == -1)
+	{
+		suitableIndex = VULKAN_INTERNAL_SelectPhysicalDevice(
+			renderer,
+			physicalDevices,
+			physicalDeviceExtensions,
+			physicalDeviceCount,
+			surface,
+			DEVICE_PRIORITY,
+			&suitableQueueFamilyIndex
+		);
 	}
 
 	if (suitableIndex != -1)

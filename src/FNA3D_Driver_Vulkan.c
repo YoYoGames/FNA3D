@@ -203,6 +203,18 @@ static const uint8_t DEVICE_PRIORITY[] =
 	1	/* VK_PHYSICAL_DEVICE_TYPE_CPU */
 };
 
+/* With FNA3D_PREFER_LOW_POWER, as the D3D11 driver does with
+ * DXGI_GPU_PREFERENCE_MINIMUM_POWER: the integrated GPU first
+ */
+static const uint8_t DEVICE_PRIORITY_LOW_POWER[] =
+{
+	0,	/* VK_PHYSICAL_DEVICE_TYPE_OTHER */
+	4,	/* VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU */
+	3,	/* VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU */
+	2,	/* VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU */
+	1	/* VK_PHYSICAL_DEVICE_TYPE_CPU */
+};
+
 /* Enumerations */
 
 typedef enum VulkanResourceAccessType
@@ -2182,6 +2194,9 @@ static uint8_t VULKAN_INTERNAL_IsDeviceSuitable(
 	uint8_t querySuccess;
 	VkPhysicalDeviceProperties deviceProperties;
 	uint32_t i;
+	const uint8_t *devicePriority = SDL_GetHintBoolean("FNA3D_PREFER_LOW_POWER", SDL_FALSE) ?
+		DEVICE_PRIORITY_LOW_POWER :
+		DEVICE_PRIORITY;
 
 	/* Get the device rank before doing any checks, in case one fails.
 	 * Note: If no dedicated device exists, one that supports our features
@@ -2191,16 +2206,16 @@ static uint8_t VULKAN_INTERNAL_IsDeviceSuitable(
 		physicalDevice,
 		&deviceProperties
 	);
-	if (*deviceRank < DEVICE_PRIORITY[deviceProperties.deviceType])
+	if (*deviceRank < devicePriority[deviceProperties.deviceType])
 	{
 		/* This device outranks the best device we've found so far!
 		 * This includes a dedicated GPU that has less features than an
 		 * integrated GPU, because this is a freak case that is almost
 		 * never intentionally desired by the end user
 		 */
-		*deviceRank = DEVICE_PRIORITY[deviceProperties.deviceType];
+		*deviceRank = devicePriority[deviceProperties.deviceType];
 	}
-	else if (*deviceRank > DEVICE_PRIORITY[deviceProperties.deviceType])
+	else if (*deviceRank > devicePriority[deviceProperties.deviceType])
 	{
 		/* Device is outranked by a previous device, don't even try to
 		 * run a query and reset the rank to avoid overwrites
